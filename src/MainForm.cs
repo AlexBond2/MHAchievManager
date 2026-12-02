@@ -103,9 +103,12 @@ namespace MHAchievManager
                 ShortcutKeys = Keys.Control | Keys.F
             };
 
+            var searchBrokenLinkMenu = new ToolStripMenuItem("Search Broken Link", null, OnSearchBrokenLinkClicked);
+
             editMenu.DropDownItems.Add(addMenu);
             editMenu.DropDownItems.Add(new ToolStripSeparator());
             editMenu.DropDownItems.Add(searchMenu);
+            editMenu.DropDownItems.Add(searchBrokenLinkMenu);
 
             // --- Locale Menu ---
             _localeMenu = new ToolStripMenuItem("Locale");
@@ -283,6 +286,153 @@ namespace MHAchievManager
             {
                 NavigateToAchievement((int)searchForm.SelectedId);
             }
+        }
+
+        private void OnSearchBrokenLinkClicked(object sender, EventArgs e)
+        {
+            if (DataDirectory.Instance == null || DataDirectory.Instance.DataChecksum == 0)
+            {
+                MessageBox.Show(
+                    "DataDirectory is not loaded. Link validation cannot proceed.",
+                    "Search Broken Link",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            var allAchievements = AchievementRepository.Instance.AllAchievements.ToList();
+            var validIds = new HashSet<int>(allAchievements.Select(a => (int)a.Id));
+
+            uint brokenId = 0;
+            string brokenDetails = null;
+
+            foreach (var ach in allAchievements)
+            {
+                if (ach == null) continue;
+
+                // 1. ParentId check
+                if (ach.ParentId != 0)
+                {
+                    if (ach.ParentId == ach.Id || !validIds.Contains(ach.ParentId))
+                    {
+                        brokenId = ach.Id;
+                        brokenDetails = $"ParentId: {ach.ParentId} (not found or self-reference)";
+                        break;
+                    }
+                }
+
+                // 2. IconPathAssetId check
+                if (IsBrokenAsset(ach.IconPathAssetId))
+                {
+                    brokenId = ach.Id;
+                    brokenDetails = $"IconPathAssetId: {(ulong)ach.IconPathAssetId}";
+                    break;
+                }
+
+                // 3. Localization strings check
+                if (TryGetBrokenLocale(ach, out string localeDetails))
+                {
+                    brokenId = ach.Id;
+                    brokenDetails = localeDetails;
+                    break;
+                }
+
+                // 4. Context prototypes check
+                var ctx = ach.Context;
+                if (ctx != null)
+                {
+                    if (IsBrokenPrototype(ctx.RewardPrototype))
+                    {
+                        brokenId = ach.Id;
+                        brokenDetails = $"RewardPrototype: {ctx.RewardPrototype}";
+                        break;
+                    }
+
+                    if (ctx.EventData != null)
+                    {
+                        var badData = ctx.EventData.FirstOrDefault(d => d != null && IsBrokenPrototype(d.Prototype));
+                        if (badData != null)
+                        {
+                            brokenId = ach.Id;
+                            brokenDetails = $"EventData.Prototype: {badData.Prototype}";
+                            break;
+                        }
+                    }
+
+                    if (ctx.EventContext != null)
+                    {
+                        var badCtx = ctx.EventContext.FirstOrDefault(c => c != null && IsBrokenPrototype(c.Prototype));
+                        if (badCtx != null)
+                        {
+                            brokenId = ach.Id;
+                            brokenDetails = $"EventContext.Prototype ({badCtx.ContextType}): {badCtx.Prototype}";
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (brokenId != 0)
+            {
+                NavigateToAchievement((int)brokenId);
+                MessageBox.Show(
+                    $"Broken link found in Achievement ID {brokenId}:\n{brokenDetails}",
+                    "Search Broken Link",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
+            else
+            {
+                MessageBox.Show(
+                    "No broken links found.",
+                    "Search Broken Link",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
+        }
+
+        private static bool IsBrokenPrototype(long protoGuidVal)
+        {
+            if (protoGuidVal == 0) return false;
+            var protoId = DataDirectory.Instance.GetPrototypeIdByGuid((PrototypeGuid)protoGuidVal);
+            return protoId == PrototypeId.Invalid;
+        }
+
+        private static bool IsBrokenAsset(AssetId assetId)
+        {
+            ulong numericVal = (ulong)assetId;
+            if (numericVal == 0) return false;
+            return string.IsNullOrEmpty(assetId.GetName());
+        }
+
+        private static bool TryGetBrokenLocale(AchievementInfo ach, out string details)
+        {
+            const string missingMarker = "\u0001__MISSING__\u0001";
+
+            var fields = new (string FieldName, LocaleStringId Value)[]
+            {
+                (nameof(ach.Name), ach.Name),
+                (nameof(ach.InProgressStr), ach.InProgressStr),
+                (nameof(ach.CompletedStr), ach.CompletedStr),
+                (nameof(ach.RewardStr), ach.RewardStr),
+                (nameof(ach.CategoryStr), ach.CategoryStr),
+                (nameof(ach.SubCategoryStr), ach.SubCategoryStr),
+            };
+
+            foreach (var (fieldName, localeId) in fields)
+            {
+                if (localeId == LocaleStringId.Invalid) continue;
+
+                string resolved = AchievementRepository.Instance.GetLocale(localeId, missingMarker);
+                if (resolved == missingMarker)
+                {
+                    details = $"{fieldName}: {localeId}";
+                    return true;
+                }
+            }
+
+            details = null;
+            return false;
         }
 
         private void OnAboutClicked(object sender, EventArgs e)
